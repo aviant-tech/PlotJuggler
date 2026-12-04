@@ -1,4 +1,6 @@
 #include "fms_browser_widget.h"
+#include "drs_log.h"
+#include "drs_log_series.h"
 #ifdef FMS_WINCH_LOG
 #include "winch_log.h"
 #endif
@@ -32,6 +34,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <string_view>
 #include <vector>
 
 namespace
@@ -540,6 +543,7 @@ void FmsBrowserWidget::populateFieldTree(const QByteArray& info_json)
   // away. "Download all" is for pulling everything up front.
   _link_in_progress = false;
   fetchWinchLog();
+  fetchDrsLog();
 }
 
 void FmsBrowserWidget::fetchWinchLog()
@@ -605,6 +609,95 @@ void FmsBrowserWidget::fetchWinchLog()
     });
   });
 #endif
+}
+
+void FmsBrowserWidget::fetchDrsLog()
+{
+  const int flight_id = _current_flight_id;
+  // A DRS log runs to 100 MB. FMS hands out a link to it on S3 instead of
+  // sending it: FMS ends a response after 60 s, too soon on a slow connection.
+  QNetworkReply* url_reply =
+      apiGet(QString("/api/flight/%1/log-url/?log_type=drs_log").arg(flight_id));
+  connect(url_reply, &QNetworkReply::finished, this, [this, url_reply, flight_id]() {
+    url_reply->deleteLater();
+    if (flight_id != _current_flight_id)
+    {
+      return;
+    }
+    if (url_reply->error() == QNetworkReply::ContentNotFoundError)
+    {
+      return;  // the flight has no DRS log
+    }
+    const QUrl url(QJsonDocument::fromJson(url_reply->readAll()).object()["url"].toString());
+    if (url_reply->error() != QNetworkReply::NoError || url.isEmpty())
+    {
+      setStatus("DRS log: FMS gave no link to it: " + url_reply->errorString(), true);
+      return;
+    }
+    // Not apiGet: the link is presigned, and S3 refuses a second credential
+    QNetworkRequest request(url);
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                         QNetworkRequest::NoLessSafeRedirectPolicy);
+    QNetworkReply* reply = _network->get(request);
+    const QString downloading =
+        QString("Flight %1: downloading the DRS parachute log").arg(flight_id);
+    setStatus(downloading + "...");
+    connect(reply, &QNetworkReply::downloadProgress, this,
+            [this, reply, flight_id, downloading](qint64 received, qint64 total) {
+              if (flight_id != _current_flight_id)
+              {
+                reply->abort();  // another flight is open: free the link for its data
+                return;
+              }
+              // the status line is shared: leave it once another load has said something
+              if (_status_label->text().startsWith(downloading))
+              {
+                setStatus(QString("%1, %2%3 MB...")
+                              .arg(downloading)
+                              .arg(received / 1e6, 0, 'f', 0)
+                              .arg(total > 0 ? QString(" of %1").arg(total / 1e6, 0, 'f', 0) :
+                                               QString()));
+              }
+            });
+    connect(reply, &QNetworkReply::finished, this, [this, reply, flight_id]() {
+      reply->deleteLater();
+      if (flight_id != _current_flight_id)
+      {
+        return;
+      }
+      if (reply->error() != QNetworkReply::NoError)
+      {
+        setStatus("DRS log download error: " + reply->errorString(), true);
+        return;
+      }
+      const QByteArray log = reply->readAll();
+      const std::string_view data(log.constData(), size_t(log.size()));
+      // The DRS clock starts at its own boot; the flight controller's SYSTEM_TIME
+      // messages it logged put it on PX4 boot time, the ULog's time axis.
+      const auto offset = drs::px4BootOffset(data);
+      PJ::PlotDataMapRef map;
+      if (!drs::loadSeries(data, (seriesPrefix() + "aviant_drs/").toStdString(),
+                           offset.value_or(0.0), map))
+      {
+        setStatus("DRS log: not a DRS parachute log of firmware v2.9 or later", true);
+        return;
+      }
+      emitImport(map);
+      if (offset)
+      {
+        setStatus(QString("Flight %1: added the DRS parachute log (aviant_drs)").arg(flight_id));
+      }
+      else
+      {
+        setStatus(
+            QString("Flight %1: added the DRS parachute log (aviant_drs), but on the DRS "
+                    "clock: it has no SYSTEM_TIME from the flight controller to align it with "
+                    "the ULog")
+                .arg(flight_id),
+            true);
+      }
+    });
+  });
 }
 
 void FmsBrowserWidget::importWinchLog(int flight_id, const QByteArray& zip,

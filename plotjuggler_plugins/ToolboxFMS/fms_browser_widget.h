@@ -86,6 +86,10 @@ private:
   /// FMS puts in a combined ULog, in PX4 boot time.
   void fetchWinchLog();
   void importWinchLog(int flight_id, const QByteArray& zip, const QByteArray& utc_payload);
+  /// The flight's DRS parachute log, when FMS has one, decoded like the
+  /// binary log loader does, as "aviant_drs/<topic>/<field>" series in PX4
+  /// boot time.
+  void fetchDrsLog();
   void addSeries(PJ::PlotDataMapRef& map, const QString& dataset, int multi_id,
                  const QString& field, const double* timestamps, const double* values, int count);
   void importParameters(PJ::PlotDataMapRef& map);
