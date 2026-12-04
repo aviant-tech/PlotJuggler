@@ -2,9 +2,9 @@
 
 #include "PlotJuggler/dataloader_base.h"
 
-// Opens the binary .log written by the flight recorder by running the vendor's
-// log parser on it. Every CSV the parser writes becomes a topic; the text CSV
-// is also shown in a "Logged messages" window.
+// Opens the binary .log written by the DRS parachute's flight recorder with
+// the decoder in drs_log.h. Every record type becomes a topic; the free-form
+// text messages are also shown in a "Logged messages" window.
 class DataLoadBinLog : public PJ::DataLoader
 {
   Q_OBJECT
